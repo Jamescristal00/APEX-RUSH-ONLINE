@@ -20,7 +20,7 @@ class Corrida extends Room {
     });
     this.onMessage("carro", (c, n) => {
       const j = this.jogadores.get(c.sessionId);
-      if (j && Number.isInteger(n) && n >= 0 && n < (this.config.modo ? 3 : 6)) { j.carro = n; this.enviar(); }
+      if (j && Number.isInteger(n) && n >= 0 && n < (this.config.modo ? 3 : 7)) { j.carro = n; this.enviar(); }
     });
     this.onMessage("comecar", c => {
       if (c.sessionId !== this.dono) return;
@@ -58,5 +58,44 @@ class Corrida extends Room {
   }
 }
 
-const server = defineServer({ rooms: { corrida: defineRoom(Corrida) } });
+const URL_DB = process.env.UPSTASH_REDIS_REST_URL, TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
+async function db(...cmd) {
+  const r = await fetch(URL_DB, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(cmd) });
+  const j = await r.json();
+  if (j.error) throw Error(j.error);
+  return j.result;
+}
+const chave = (tipo, pista) =>
+  ["drift", "f1", "kart"].includes(tipo) && Number.isInteger(pista) && pista >= 0 && pista < 10 ? `apex:${tipo}:${pista}` : null;
+
+class Placar extends Room {
+  onCreate() {
+    this.onMessage("pontos", async (c, m) => {
+      try {
+        if (!URL_DB || !TOKEN) throw Error("Upstash não configurado no Render.");
+        const id = String(m.id).slice(0, 40);
+        await db("HSET", "apex:nomes", id, String(m.nome).replace(/[<>&]/g, "").slice(0, 14) || "Piloto");
+        for (const [tipo, pista, v] of m.itens.slice(0, 30)) {
+          const k = chave(tipo, pista), drift = tipo === "drift";
+          if (k && Number.isFinite(v) && (drift ? v > 0 && v < 1e8 : v > 5 && v < 1000))
+            await db("ZADD", k, drift ? "GT" : "LT", v, id);
+        }
+        c.send("ok");
+      } catch (e) { console.error(e.message); c.send("erro", e.message); }
+    });
+    this.onMessage("top", async (c, m) => {
+      try {
+        if (!URL_DB || !TOKEN) throw Error("Upstash não configurado no Render.");
+        const k = chave(m?.tipo, m?.pista);
+        if (!k) return;
+        const r = await db("ZRANGE", k, 0, 9, ...(m.tipo === "drift" ? ["REV"] : []), "WITHSCORES");
+        const ids = r.filter((_, i) => i % 2 === 0);
+        const nomes = ids.length ? await db("HMGET", "apex:nomes", ...ids) : [];
+        c.send("top", ids.map((id, i) => [nomes[i] || "Piloto", Number(r[i * 2 + 1]), id]));
+      } catch (e) { console.error(e.message); c.send("erro", e.message); }
+    });
+  }
+}
+
+const server = defineServer({ rooms: { corrida: defineRoom(Corrida), placar: defineRoom(Placar) } });
 server.listen(Number(process.env.PORT) || 2567);
