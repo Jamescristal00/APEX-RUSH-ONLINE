@@ -1,6 +1,7 @@
 {
-  "name": "apex-rush-server",
-  "type": "module",
+  "name": "apex-rush-online",
+  "version": "2.0.0",
+  "main": "server.js",
   "scripts": { "start": "node server.js" },
   "dependencies": { "colyseus": "^0.18.0" },
   "engines": { "node": ">=22" }
